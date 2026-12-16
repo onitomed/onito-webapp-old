@@ -10,6 +10,7 @@ const datastoreToken = process.env.DATASTORE_ACCESS_TOKEN
 const datastoreUrl = process.env.DATASTORE_URL
 
 const PatientData = require('../models/patientDataModel')
+const PatientDataIndex = require('../models/patientDataIndexModel')
 
 function toRawFileUrl(link) {
     const [base, query] = link.split('?')
@@ -35,6 +36,21 @@ async function downloadToFile(url, destPath, token) {
 
 async function mergePdfsWithQpdf(pdfPathsInOrder, outputPath) {
     await execFileAsync('qpdf', ['--empty', '--pages', ...pdfPathsInOrder, '--', outputPath])
+}
+
+// Order for adding a new file to a record: right after the cover page when the
+// record has one, so the cover stays where it is. Without a cover, the new file goes first.
+async function pagesWithNewFile(newPath, oldPath, cover) {
+    if (!Number.isInteger(cover))
+        return [newPath, oldPath]
+    const { stdout } = await execFileAsync('qpdf', ['--show-npages', oldPath])
+    const pageCount = parseInt(stdout)
+    if (cover < 0 || cover >= pageCount)
+        return [newPath, oldPath]
+    const pages = [oldPath, `1-${cover + 1}`, newPath]
+    if (cover + 1 < pageCount)
+        pages.push(oldPath, `${cover + 2}-z`)
+    return pages
 }
 
 
@@ -222,7 +238,8 @@ const addPatientData = asyncHandler(async (req, res) => {
             if (fileUploaded) {
                 const newPath = path.resolve(__dirname,`../temp/${req.patient.id}_new.pdf`)
                 const mergedPath = path.resolve(__dirname,`../temp/${req.patient.id}_merged.pdf`)
-                await mergePdfsWithQpdf([newPath, oldPath], mergedPath)
+                const patientDataIndex = await PatientDataIndex.findOne({ patient: req.patient.id })
+                await mergePdfsWithQpdf(await pagesWithNewFile(newPath, oldPath, patientDataIndex?.cover), mergedPath)
                 const fileBase64 = fs.readFileSync(mergedPath).toString('base64')
                 fs.unlinkSync(mergedPath)
                 const data = {
