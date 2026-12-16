@@ -23,27 +23,39 @@ const getShareLink = asyncHandler(async (req, res) => {
 })
 const getSharedPatientData = asyncHandler(async (req, res) => {
     const token = Buffer.from(req.params.id, 'base64url').toString()
+    let decoded
     try {
-        patientId=jwt.verify(token, process.env.JWT_SECRET).id
-        const base64Pdf = await getPdfFromDatastore(patientId)
+        decoded = jwt.verify(token, process.env.JWT_SECRET)
+    } catch (error) {
+        res.status(401)
+        if (error.name == 'TokenExpiredError')
+            throw new Error('TokenExpiredError')
+        else
+            throw new Error('Invalid link')
+    }
+
+    // Accept view links only: those with scope 'view', and the older share
+    // links issued before scopes existed (no scope, no pid). Invite links
+    // and login tokens (which carry a pid) are rejected.
+    const isViewLink = decoded.scope === 'view' || (!decoded.scope && !decoded.pid)
+    if (!isViewLink) {
+        res.status(401)
+        throw new Error('Invalid link')
+    }
+
+    try {
+        const base64Pdf = await getPdfFromDatastore(decoded.id)
         res.contentType("application/pdf")
         res.setHeader( "Content-Disposition", "inline")
         res.status(200).send({base64Pdf: base64Pdf})
-        
     } catch (error) {
-        if (error.name == 'TokenExpiredError') {
-            res.status(401)
-            throw new Error('TokenExpiredError')
-        }
-        else    {
-            res.status(500)
-            throw new Error(err.toString())
-        }
+        res.status(500)
+        throw new Error('Unable to load reports')
     }
 })
 
 const generateToken = (id, duration='30d') => {
-    return jwt.sign({ id }, process.env.JWT_SECRET, {
+    return jwt.sign({ id, scope: 'view' }, process.env.JWT_SECRET, {
         expiresIn: duration,
     })
 }

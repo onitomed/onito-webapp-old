@@ -114,6 +114,7 @@ const loginUser = asyncHandler(async (req, res) => {
 //  @route   GET /api/users/me
 //  @access  Private
 const getMe = asyncHandler(async (req, res) => {
+    const salt = await bcrypt.genSalt(10)
     res.status(200).json(
         {
             _id: req.user.id,
