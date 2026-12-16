@@ -34,10 +34,9 @@ const getSharedPatientData = asyncHandler(async (req, res) => {
             throw new Error('Invalid link')
     }
 
-    // Accept view links only: those with scope 'view', and the older share
-    // links issued before scopes existed (no scope, no pid). Invite links
-    // and login tokens (which carry a pid) are rejected.
-    const isViewLink = decoded.scope === 'view' || (!decoded.scope && !decoded.pid)
+    // Share links (scope 'view', or older ones with no scope and no pid) and
+    // invite links open the reports. Login tokens (which carry a pid) don't.
+    const isViewLink = ['view', 'invite'].includes(decoded.scope) || (!decoded.scope && !decoded.pid)
     if (!isViewLink) {
         res.status(401)
         throw new Error('Invalid link')
