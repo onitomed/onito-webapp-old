@@ -232,6 +232,44 @@ const createInvite = asyncHandler(async (req, res) => {
     })
 })
 
+//  @desc    List users who were given access to patients this user owns
+//  @route   GET /api/patient/access
+//  @access  Private
+const getGrantedAccess = asyncHandler(async (req, res) => {
+    const patients = await Patient.find({ 'users.0': req.user._id }).populate('users', 'name')
+    const access = []
+    patients.forEach((patient) => {
+        patient.users.slice(1).filter((user) => user).forEach((user) => {
+            access.push({ patientId: patient.id, patientName: patient.name, userId: user.id, userName: user.name })
+        })
+    })
+    res.status(200).json(access)
+})
+
+//  @desc    Remove a user's access to a patient this user owns
+//  @route   DELETE /api/patient/access/:patientId/:userId
+//  @access  Private (patient owner only)
+const revokeAccess = asyncHandler(async (req, res) => {
+    const { patientId, userId } = req.params
+    if (!mongoose.isValidObjectId(patientId) || !mongoose.isValidObjectId(userId)) {
+        res.status(400)
+        throw new Error('Invalid request')
+    }
+
+    const patient = await Patient.findById(patientId)
+    if (!patient || !patient.users[0] || !patient.users[0].equals(req.user._id)) {
+        res.status(404)
+        throw new Error('Patient not found')
+    }
+    if (patient.users[0].equals(userId)) {
+        res.status(400)
+        throw new Error('The owner cannot be removed')
+    }
+
+    await Patient.findByIdAndUpdate(patientId, { $pull: { users: userId } })
+    res.status(200).json({ patientId, userId })
+})
+
 //  @desc    Get self patient profile
 //  @route   GET /api/patient
 //  @access  Private
@@ -263,5 +301,7 @@ module.exports = {
     getPatientsForUser,
     addPatientAccess,
     createInvite,
+    getGrantedAccess,
+    revokeAccess,
     getSelf
 }
