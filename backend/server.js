@@ -15,6 +15,8 @@ const port = process.env.PORT || 5000
 connectDB()
 
 const app = express()
+// Render sits in front of the app; trust its proxy so req.ip is the visitor's IP.
+app.set('trust proxy', 1)
 
 app.use(express.json())
 app.use(express.urlencoded({ extended: false }))

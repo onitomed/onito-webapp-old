@@ -19,6 +19,12 @@ const userSchema = mongoose.Schema({
         required: [true, 'Please add a role'],
         default: ['patient']
     },
+    // sha256 of the emailed reset token; the token itself is never stored
+    resetPasswordHash: String,
+    resetPasswordExpires: Date,
+    passwordChangedAt: Date,
+    resetPasswordCount: Number,
+    resetPasswordCountResetAt: Date,
 }, {
     timestamps: true
 })

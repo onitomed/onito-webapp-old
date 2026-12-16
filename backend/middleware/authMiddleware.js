@@ -27,10 +27,16 @@ const protect = asyncHandler(async (req, res, next) => {
         throw new Error('Not authorized')
     }
 
-    req.user = await User.findById(decoded.id).select('-password')
+    req.user = await User.findById(decoded.id).select('-password -resetPasswordHash -resetPasswordExpires')
     if (!req.user) {
         res.status(401)
         throw new Error('Not authorized')
+    }
+
+    // Logins from before a password reset stop working. JWT iat is in whole seconds.
+    if (req.user.passwordChangedAt && decoded.iat < Math.floor(req.user.passwordChangedAt.getTime() / 1000)) {
+        res.status(401)
+        throw new Error('Token expired')
     }
 
     if (decoded.pid) {

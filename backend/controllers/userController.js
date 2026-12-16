@@ -1,9 +1,19 @@
 const jwt = require('jsonwebtoken')
 const bcrypt = require('bcryptjs')
+const crypto = require('crypto')
 const asyncHandler = require('express-async-handler')
 const User = require('../models/userModel')
 
 const Patient = require('../models/patientModel')
+const { sendEmail } = require('../services/emailService')
+
+const RESET_EXPIRY_MS = 60 * 60 * 1000
+const RESET_RESEND_MS = 60 * 1000
+const RESET_DAILY_LIMIT = 5
+const RESET_IP_LIMIT = 10
+const DAY_MS = 24 * 60 * 60 * 1000
+const HOUR_MS = 60 * 60 * 1000
+const RESET_SENT_MESSAGE = 'If an account exists for that email, we have sent a reset link.'
 
 //  @desc    Register user
 //  @route   POST /api/users
@@ -126,6 +136,112 @@ const getMe = asyncHandler(async (req, res) => {
     )
 })
 
+//  @desc    Email a one-time password reset link
+//  @route   POST /api/users/forgot-password
+//  @access  Public
+const forgotPassword = asyncHandler(async (req, res) => {
+    const { email } = req.body
+    if (!email || typeof email !== 'string') {
+        res.status(400)
+        throw new Error('Please add an email')
+    }
+
+    // Every limit gives the same reply as success, so emails can't be probed.
+    if (tooManyResetRequests(req.ip)) {
+        res.status(200).json({ message: RESET_SENT_MESSAGE })
+        return
+    }
+
+    const user = await User.findOne({ email: email.trim() })
+    if (!user) {
+        res.status(200).json({ message: RESET_SENT_MESSAGE })
+        return
+    }
+
+    const now = Date.now()
+    const sentRecently = user.resetPasswordExpires &&
+        user.resetPasswordExpires.getTime() - RESET_EXPIRY_MS + RESET_RESEND_MS > now
+    const newDay = !user.resetPasswordCountResetAt || now - user.resetPasswordCountResetAt.getTime() > DAY_MS
+    const sentToday = newDay ? 0 : (user.resetPasswordCount ?? 0)
+    if (sentRecently || sentToday >= RESET_DAILY_LIMIT) {
+        res.status(200).json({ message: RESET_SENT_MESSAGE })
+        return
+    }
+
+    const token = crypto.randomBytes(32).toString('hex')
+    await User.updateOne({ _id: user._id }, {
+        $set: {
+            resetPasswordHash: hashToken(token),
+            resetPasswordExpires: new Date(now + RESET_EXPIRY_MS),
+            resetPasswordCount: sentToday + 1,
+            resetPasswordCountResetAt: newDay ? new Date(now) : user.resetPasswordCountResetAt
+        }
+    })
+
+    const link = `${process.env.FRONTEND_URL}/#/reset-password?token=${token}`
+    try {
+        await sendEmail({
+            to: user.email,
+            subject: 'Reset your ONITO password',
+            text: `Use this link to set a new ONITO password. It works once and expires in 1 hour.\n\n${link}\n\nIf you didn't ask for this, you can ignore this email.`,
+            html: `<p>Use this link to set a new ONITO password. It works once and expires in 1 hour.</p><p><a href="${link}">Reset password</a></p><p>If you didn't ask for this, you can ignore this email.</p>`
+        })
+    } catch (error) {
+        console.error('Password reset email failed:', error.response?.data ?? error.message)
+    }
+
+    res.status(200).json({ message: RESET_SENT_MESSAGE })
+})
+
+//  @desc    Set a new password with a reset link
+//  @route   POST /api/users/reset-password
+//  @access  Public
+const resetPassword = asyncHandler(async (req, res) => {
+    const { token, password } = req.body
+    if (!token || typeof token !== 'string' || !password || typeof password !== 'string') {
+        res.status(400)
+        throw new Error('Please add all fields')
+    }
+    if (password.length < 6) {
+        res.status(400)
+        throw new Error('Password must be at least 6 characters')
+    }
+
+    const salt = await bcrypt.genSalt(10)
+    const hashedPassword = await bcrypt.hash(password, salt)
+
+    // Matching on the hash and clearing it in one update makes the link single-use.
+    const user = await User.findOneAndUpdate(
+        { resetPasswordHash: hashToken(token), resetPasswordExpires: { $gt: new Date() } },
+        {
+            $set: { password: hashedPassword, passwordChangedAt: new Date() },
+            $unset: { resetPasswordHash: '', resetPasswordExpires: '' }
+        }
+    )
+    if (!user) {
+        res.status(400)
+        throw new Error('This reset link is invalid or has expired')
+    }
+
+    res.status(200).json({ message: 'Password updated' })
+})
+
+// Requests per IP in the last hour, kept in memory: resets when the server restarts.
+const resetRequestsByIp = new Map()
+const tooManyResetRequests = (ip) => {
+    const now = Date.now()
+    for (const [key, entry] of resetRequestsByIp) {
+        if (now - entry.start > HOUR_MS)
+            resetRequestsByIp.delete(key)
+    }
+    const entry = resetRequestsByIp.get(ip) ?? { start: now, count: 0 }
+    entry.count++
+    resetRequestsByIp.set(ip, entry)
+    return entry.count > RESET_IP_LIMIT
+}
+
+const hashToken = (token) => crypto.createHash('sha256').update(token).digest('hex')
+
 //  Generate JWT
 const generateToken = (id,pid) => {
     return jwt.sign({ id,pid }, process.env.JWT_SECRET, {
@@ -142,4 +258,6 @@ module.exports = {
     registerUser,
     loginUser,
     getMe,
+    forgotPassword,
+    resetPassword,
 }

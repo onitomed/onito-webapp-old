@@ -10,11 +10,14 @@ const docSchema = mongoose.Schema({
     classifiers: [String]
 })
 const patientDataIndexSchema = mongoose.Schema({
-    user: {
+    patient: {
         type: mongoose.Schema.Types.ObjectId,
-        required: [true, 'Please add a user ID'],
-        ref: 'User',
+        required: [true, 'Please add a patient ID'],
+        ref: 'Patient',
+        unique: true
     },
+    // page number of the PATIENT RECORD start page in the merged PDF
+    cover: Number,
     index: [docSchema]
 }, {
     timestamps: true
