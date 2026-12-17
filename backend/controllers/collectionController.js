@@ -12,6 +12,8 @@ const IP_LIMIT = 10
 const DAY_MS = 24 * 60 * 60 * 1000
 const HOUR_MS = 60 * 60 * 1000
 const TOO_MANY = 'Too many requests. Please try again later.'
+// While collections are being tested on production: no emails to ONITO and no booking limits.
+const TESTING = true
 
 const text = (value, max) => typeof value === 'string' && value.trim().length > 0 && value.trim().length <= max
 const optionalText = (value, max) => value === undefined || value === null || value === '' || text(value, max)
@@ -69,6 +71,10 @@ const toJson = (booking) => ({
 })
 
 const notify = async (subject, booking, patientName, user) => {
+    if (TESTING) {
+        console.log(`${subject} (email paused for testing): ${booking.id}`)
+        return
+    }
     const rows = [
         ['Booking', booking.id],
         ['Patient', patientName],
@@ -142,7 +148,7 @@ const bookCollection = asyncHandler(async (req, res) => {
     }
 
     const bookedToday = await CollectionBooking.countDocuments({ user: req.user._id, createdAt: { $gt: new Date(Date.now() - DAY_MS) } })
-    if (bookedToday >= DAILY_LIMIT) {
+    if (!TESTING && bookedToday >= DAILY_LIMIT) {
         res.status(429)
         throw new Error(TOO_MANY)
     }
@@ -235,6 +241,8 @@ const cancelCollection = asyncHandler(async (req, res) => {
 
 const requestsByIp = new Map()
 const tooManyRequests = (ip) => {
+    if (TESTING)
+        return false
     const now = Date.now()
     for (const [key, entry] of requestsByIp) {
         if (now - entry.start > HOUR_MS)
