@@ -9,7 +9,9 @@ const patientDataSchema = mongoose.Schema({
     link: {
         type: String,
         required: [true, 'Please add data']
-    }
+    },
+    // number of pages in the merged record PDF
+    pages: Number
 }, {
     timestamps: true
 })

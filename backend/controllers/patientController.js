@@ -2,6 +2,7 @@ const asyncHandler = require('express-async-handler')
 const mongoose = require('mongoose')
 const jwt = require('jsonwebtoken')
 const Patient = require('../models/patientModel')
+const PatientData = require('../models/patientDataModel')
 const User = require('../models/userModel')
 const e = require('express')
 
@@ -141,9 +142,10 @@ const getPatientsForUser = asyncHandler(async (req, res) => {
     const patients = await Patient.find({users: req.user.id})
     let p = []
     if (patients) {
-        
+        const records = await PatientData.find({ patient: { $in: patients.map((patient) => patient._id) } }).select('patient pages')
+        const pages = new Map(records.map((record) => [record.patient.toString(), record.pages]))
         patients.forEach(patient => {
-            t = {'name': patient.name, 'id':patient.id, 'dependent':patient.dependent, 'root':patient.root}
+            t = {'name': patient.name, 'id':patient.id, 'dependent':patient.dependent, 'root':patient.root, 'pages': pages.get(patient.id)}
             p.push(t)       
         });
         res.status(200).json(p)

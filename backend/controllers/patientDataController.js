@@ -38,6 +38,17 @@ async function mergePdfsWithQpdf(pdfPathsInOrder, outputPath) {
     await execFileAsync('qpdf', ['--empty', '--pages', ...pdfPathsInOrder, '--', outputPath])
 }
 
+// Page count of the whole record, shown as the size of each person's record ring.
+async function countPages(pdfPath) {
+    try {
+        const { stdout } = await execFileAsync('qpdf', ['--show-npages', pdfPath])
+        const pages = parseInt(stdout, 10)
+        return Number.isInteger(pages) ? pages : undefined
+    } catch (err) {
+        return undefined
+    }
+}
+
 // Order for adding a new file to a record: right after the cover page when the
 // record has one, so the cover stays where it is. Without a cover, the new file goes first.
 async function pagesWithNewFile(newPath, oldPath, cover) {
@@ -94,6 +105,7 @@ const getPatientData = asyncHandler(async (req, res) => {
         const patientData = await PatientData.create({
             patient: req.patient,
             link: dlink,
+            pages: await countPages(path.resolve(__dirname,'../public/startpage.pdf')),
         })
         res.status(201).json(patientData)
     }
@@ -178,16 +190,19 @@ const addPatientData = asyncHandler(async (req, res) => {
     const patientDataCollection = await PatientData.find({patient: req.patient.id})
     if (patientDataCollection.length == 0) {
         let fileBase64
+        let pages
         if (fileUploaded) {
             const pdf1 = path.resolve(__dirname,'../public/startpage.pdf')
             const pdf2 = path.resolve(__dirname,`../temp/${req.patient.id}_new.pdf`)
             const mergedPath = path.resolve(__dirname,`../temp/${req.patient.id}_merged.pdf`)
             await mergePdfsWithQpdf([pdf2, pdf1], mergedPath)
+            pages = await countPages(mergedPath)
             fileBase64 = fs.readFileSync(mergedPath).toString('base64')
             fs.unlinkSync(mergedPath)
         }
         else {
             fileBase64 = Buffer.from(fs.readFileSync(path.resolve(__dirname,'../public/startpage.pdf'))).toString('base64')
+            pages = await countPages(path.resolve(__dirname,'../public/startpage.pdf'))
         }
         const data = {
             "branch": "main",
@@ -215,6 +230,7 @@ const addPatientData = asyncHandler(async (req, res) => {
         const patientData = await PatientData.create({
             patient: req.patient,
             link: dlink,
+            pages,
         })
         res.status(200).json(patientData)
         const directory = path.resolve(__dirname,'../temp')
@@ -225,6 +241,7 @@ const addPatientData = asyncHandler(async (req, res) => {
         
     }
     else {
+        let pages
         try {
             if (!fs.readdirSync(path.resolve(__dirname,'..')).includes('temp')) {
                 fs.mkdirSync(path.resolve(__dirname,'../temp'))
@@ -240,6 +257,7 @@ const addPatientData = asyncHandler(async (req, res) => {
                 const mergedPath = path.resolve(__dirname,`../temp/${req.patient.id}_merged.pdf`)
                 const patientDataIndex = await PatientDataIndex.findOne({ patient: req.patient.id })
                 await mergePdfsWithQpdf(await pagesWithNewFile(newPath, oldPath, patientDataIndex?.cover), mergedPath)
+                pages = await countPages(mergedPath)
                 const fileBase64 = fs.readFileSync(mergedPath).toString('base64')
                 fs.unlinkSync(mergedPath)
                 const data = {
@@ -271,7 +289,7 @@ const addPatientData = asyncHandler(async (req, res) => {
             throw new Error(err.toString())
         }
         
-        const patientData = await PatientData.findOneAndUpdate({patient: req.patient.id}, {updatedAt: Date.now}, {new: true})
+        const patientData = await PatientData.findOneAndUpdate({patient: req.patient.id}, pages ? {updatedAt: Date.now, pages} : {updatedAt: Date.now}, {new: true})
         res.status(200).json(patientData)
         const directory = path.resolve(__dirname,'../temp')
         for (const file of fs.readdirSync(directory)) {
