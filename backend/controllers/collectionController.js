@@ -1,4 +1,5 @@
 const asyncHandler = require('express-async-handler')
+const mongoose = require('mongoose')
 const CollectionBooking = require('../models/collectionBookingModel')
 const { sendEmail } = require('../services/emailService')
 
@@ -10,6 +11,7 @@ const DAILY_LIMIT = 5
 const IP_LIMIT = 10
 const DAY_MS = 24 * 60 * 60 * 1000
 const HOUR_MS = 60 * 60 * 1000
+const TOO_MANY = 'Too many requests. Please try again later.'
 
 const text = (value, max) => typeof value === 'string' && value.trim().length > 0 && value.trim().length <= max
 const optionalText = (value, max) => value === undefined || value === null || value === '' || text(value, max)
@@ -24,59 +26,20 @@ const regionFor = (address) => {
     return isDelhiPincode(address.postcode) ? 'delhi' : 'india'
 }
 
+const priceFor = (method, region, returnService) => PRICES[method][region][returnService ? 1 : 0]
+
 const escapeHtml = (value) => String(value ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]))
 
-const toJson = (booking) => ({
-    id: booking.id,
-    patientName: booking.patient?.name,
-    method: booking.method,
-    returnService: booking.returnService,
-    region: booking.region,
-    price: booking.price,
-    status: booking.status,
-    createdAt: booking.createdAt
-})
-
-//  @desc    Book a report collection for the current patient
-//  @route   POST /api/collection
-//  @access  Private
-const bookCollection = asyncHandler(async (req, res) => {
-    if (!req.patient) {
-        res.status(400)
-        throw new Error('Patient not found')
-    }
-
-    if (tooManyBookings(req.ip)) {
-        res.status(429)
-        throw new Error('Too many bookings. Please try again later.')
-    }
-
-    const { name, email, phone, address, method, returnService } = req.body
+// Checks the contact and address fields and returns them cleaned, or null.
+const parseDetails = (body) => {
+    const { name, email, phone, address } = body
     if (!text(name, 100) || !text(email, 254) || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(clean(email)) ||
         !address || typeof address !== 'object' ||
         !text(address.line1, 200) || !optionalText(address.line2, 200) || !text(address.city, 100) ||
         !text(address.country, 60) || !/^[A-Za-z0-9 -]{3,12}$/.test(clean(address.postcode)) ||
-        !optionalText(phone, 25) || (clean(phone) && !/^\+\d{1,4} ?\d{6,14}$/.test(clean(phone))) ||
-        !['pickup', 'post'].includes(method) || typeof returnService !== 'boolean') {
-        res.status(400)
-        throw new Error('Please fill in all fields correctly')
-    }
-
-    const region = regionFor(address)
-    if (method === 'pickup' && region !== 'delhi') {
-        res.status(400)
-        throw new Error('Pickup is only available in Delhi')
-    }
-
-    const bookedToday = await CollectionBooking.countDocuments({ user: req.user._id, createdAt: { $gt: new Date(Date.now() - DAY_MS) } })
-    if (bookedToday >= DAILY_LIMIT) {
-        res.status(429)
-        throw new Error('Too many bookings. Please try again later.')
-    }
-
-    const booking = await CollectionBooking.create({
-        user: req.user._id,
-        patient: req.patient._id,
+        !optionalText(phone, 25) || (clean(phone) && !/^\+\d{1,4} ?\d{6,14}$/.test(clean(phone))))
+        return null
+    return {
         name: clean(name),
         email: clean(email),
         phone: clean(phone) || undefined,
@@ -86,17 +49,30 @@ const bookCollection = asyncHandler(async (req, res) => {
             city: clean(address.city),
             postcode: clean(address.postcode).toUpperCase(),
             country: clean(address.country)
-        },
-        method,
-        returnService,
-        region,
-        price: PRICES[method][region][returnService ? 1 : 0]
-    })
+        }
+    }
+}
 
+const toJson = (booking) => ({
+    id: booking.id,
+    patientName: booking.patient?.name,
+    name: booking.name,
+    email: booking.email,
+    phone: booking.phone,
+    address: booking.address,
+    method: booking.method,
+    returnService: booking.returnService,
+    region: booking.region,
+    price: booking.price,
+    status: booking.status,
+    createdAt: booking.createdAt
+})
+
+const notify = async (subject, booking, patientName, user) => {
     const rows = [
         ['Booking', booking.id],
-        ['Patient', req.patient.name],
-        ['Account', `${req.user.name} <${req.user.email}>`],
+        ['Patient', patientName],
+        ['Account', `${user.name} <${user.email}>`],
         ['Name', booking.name],
         ['Email', booking.email],
         ['Phone', booking.phone ?? '-'],
@@ -108,13 +84,80 @@ const bookCollection = asyncHandler(async (req, res) => {
     try {
         await sendEmail({
             to: process.env.GMAIL_USER,
-            subject: `New report collection: ${booking.method === 'pickup' ? 'Pickup' : 'Post'}, Rs ${booking.price}`,
+            subject,
             text: rows.map(([label, value]) => `${label}: ${value}`).join('\n'),
             html: `<table>${rows.map(([label, value]) => `<tr><td><b>${escapeHtml(label)}</b></td><td>${escapeHtml(value)}</td></tr>`).join('')}</table>`
         })
     } catch (error) {
-        console.error('Collection booking email failed:', error.response?.data ?? error.message)
+        console.error('Collection email failed:', error.response?.data ?? error.message)
     }
+}
+
+// Finds a booking the user made that can still be changed.
+const findOwnBooking = async (req, res) => {
+    if (!mongoose.isValidObjectId(req.params.id)) {
+        res.status(404)
+        throw new Error('Collection not found')
+    }
+    const booking = await CollectionBooking.findOne({ _id: req.params.id, user: req.user._id }).populate('patient', 'name')
+    if (!booking) {
+        res.status(404)
+        throw new Error('Collection not found')
+    }
+    return booking
+}
+
+const checkChangeable = (booking, res) => {
+    if (booking.status !== 'booked') {
+        res.status(400)
+        throw new Error('This collection can no longer be changed')
+    }
+}
+
+//  @desc    Book a report collection for the current patient
+//  @route   POST /api/collection
+//  @access  Private
+const bookCollection = asyncHandler(async (req, res) => {
+    if (!req.patient) {
+        res.status(400)
+        throw new Error('Patient not found')
+    }
+
+    if (tooManyRequests(req.ip)) {
+        res.status(429)
+        throw new Error(TOO_MANY)
+    }
+
+    const details = parseDetails(req.body)
+    const { method, returnService } = req.body
+    if (!details || !['pickup', 'post'].includes(method) || typeof returnService !== 'boolean') {
+        res.status(400)
+        throw new Error('Please fill in all fields correctly')
+    }
+
+    const region = regionFor(details.address)
+    if (method === 'pickup' && region !== 'delhi') {
+        res.status(400)
+        throw new Error('Pickup is only available in Delhi')
+    }
+
+    const bookedToday = await CollectionBooking.countDocuments({ user: req.user._id, createdAt: { $gt: new Date(Date.now() - DAY_MS) } })
+    if (bookedToday >= DAILY_LIMIT) {
+        res.status(429)
+        throw new Error(TOO_MANY)
+    }
+
+    const booking = await CollectionBooking.create({
+        ...details,
+        user: req.user._id,
+        patient: req.patient._id,
+        method,
+        returnService,
+        region,
+        price: priceFor(method, region, returnService)
+    })
+
+    await notify(`New report collection: ${method === 'pickup' ? 'Pickup' : 'Post'}, Rs ${booking.price}`, booking, req.patient.name, req.user)
 
     booking.patient = req.patient
     res.status(201).json(toJson(booking))
@@ -128,20 +171,85 @@ const getCollections = asyncHandler(async (req, res) => {
     res.status(200).json(bookings.map(toJson))
 })
 
-const bookingsByIp = new Map()
-const tooManyBookings = (ip) => {
-    const now = Date.now()
-    for (const [key, entry] of bookingsByIp) {
-        if (now - entry.start > HOUR_MS)
-            bookingsByIp.delete(key)
+//  @desc    Get one of the user's report collection bookings
+//  @route   GET /api/collection/:id
+//  @access  Private (booking owner only)
+const getCollection = asyncHandler(async (req, res) => {
+    const booking = await findOwnBooking(req, res)
+    res.status(200).json(toJson(booking))
+})
+
+//  @desc    Change the contact details or address of a booking
+//  @route   PUT /api/collection/:id
+//  @access  Private (booking owner only, while booked)
+const updateCollection = asyncHandler(async (req, res) => {
+    if (tooManyRequests(req.ip)) {
+        res.status(429)
+        throw new Error(TOO_MANY)
     }
-    const entry = bookingsByIp.get(ip) ?? { start: now, count: 0 }
+
+    const booking = await findOwnBooking(req, res)
+    checkChangeable(booking, res)
+
+    const details = parseDetails(req.body)
+    if (!details) {
+        res.status(400)
+        throw new Error('Please fill in all fields correctly')
+    }
+
+    const region = regionFor(details.address)
+    if (booking.method === 'pickup' && region !== 'delhi') {
+        res.status(400)
+        throw new Error('Pickup is only available in Delhi')
+    }
+
+    booking.set({ ...details, region, price: priceFor(booking.method, region, booking.returnService) })
+    if (!details.phone)
+        booking.phone = undefined
+    if (!details.address.line2)
+        booking.address.line2 = undefined
+    await booking.save()
+
+    await notify(`Report collection changed: Rs ${booking.price}`, booking, booking.patient?.name, req.user)
+
+    res.status(200).json(toJson(booking))
+})
+
+//  @desc    Cancel a booking
+//  @route   DELETE /api/collection/:id
+//  @access  Private (booking owner only, while booked)
+const cancelCollection = asyncHandler(async (req, res) => {
+    if (tooManyRequests(req.ip)) {
+        res.status(429)
+        throw new Error(TOO_MANY)
+    }
+
+    const booking = await findOwnBooking(req, res)
+    checkChangeable(booking, res)
+
+    await CollectionBooking.deleteOne({ _id: booking._id })
+    await notify('Report collection cancelled', booking, booking.patient?.name, req.user)
+
+    res.status(200).json({ id: booking.id })
+})
+
+const requestsByIp = new Map()
+const tooManyRequests = (ip) => {
+    const now = Date.now()
+    for (const [key, entry] of requestsByIp) {
+        if (now - entry.start > HOUR_MS)
+            requestsByIp.delete(key)
+    }
+    const entry = requestsByIp.get(ip) ?? { start: now, count: 0 }
     entry.count += 1
-    bookingsByIp.set(ip, entry)
+    requestsByIp.set(ip, entry)
     return entry.count > IP_LIMIT
 }
 
 module.exports = {
     bookCollection,
-    getCollections
+    getCollections,
+    getCollection,
+    updateCollection,
+    cancelCollection
 }
