@@ -2,7 +2,9 @@
 
 ## Deprecated. ONITO frontend is now [onitomed/frontend-webapp](https://github.com/onitomed/frontend-webapp).
 
-## Backend branch still in use
+### Backend branch still in use
+
+## Dependencies
 
 Core dependencies are Angular 20.3.9 and Node 22.13. Other dependencies listed in ```package.json```.
 
