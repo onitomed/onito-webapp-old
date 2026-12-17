@@ -12,6 +12,8 @@ const IP_LIMIT = 10
 const DAY_MS = 24 * 60 * 60 * 1000
 const HOUR_MS = 60 * 60 * 1000
 const TOO_MANY = 'Too many requests. Please try again later.'
+// While collections are being tested on production: no emails to ONITO and no booking limits.
+const TESTING = true
 
 const text = (value, max) => typeof value === 'string' && value.trim().length > 0 && value.trim().length <= max
 const optionalText = (value, max) => value === undefined || value === null || value === '' || text(value, max)
@@ -31,18 +33,21 @@ const priceFor = (method, region, returnService) => PRICES[method][region][retur
 const escapeHtml = (value) => String(value ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]))
 
 // Checks the contact and address fields and returns them cleaned, or null.
-const parseDetails = (body) => {
+// Pickup needs a full address; post only needs the country the reports are sent from.
+const parseDetails = (body, method) => {
     const { name, email, phone, address } = body
     if (!text(name, 100) || !text(email, 254) || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(clean(email)) ||
-        !address || typeof address !== 'object' ||
-        !text(address.line1, 200) || !optionalText(address.line2, 200) || !text(address.city, 100) ||
-        !text(address.country, 60) || !/^[A-Za-z0-9 -]{3,12}$/.test(clean(address.postcode)) ||
-        !optionalText(phone, 25) || (clean(phone) && !/^\+\d{1,4} ?\d{6,14}$/.test(clean(phone))))
+        !optionalText(phone, 25) || (clean(phone) && !/^\+\d{1,4} ?\d{6,14}$/.test(clean(phone))) ||
+        !address || typeof address !== 'object' || !text(address.country, 60))
+        return null
+    const details = { name: clean(name), email: clean(email), phone: clean(phone) || undefined }
+    if (method === 'post')
+        return { ...details, address: { country: clean(address.country) } }
+    if (!text(address.line1, 200) || !optionalText(address.line2, 200) || !text(address.city, 100) ||
+        !/^[A-Za-z0-9 -]{3,12}$/.test(clean(address.postcode)))
         return null
     return {
-        name: clean(name),
-        email: clean(email),
-        phone: clean(phone) || undefined,
+        ...details,
         address: {
             line1: clean(address.line1),
             line2: clean(address.line2) || undefined,
@@ -69,6 +74,10 @@ const toJson = (booking) => ({
 })
 
 const notify = async (subject, booking, patientName, user) => {
+    if (TESTING) {
+        console.log(`${subject} (email paused for testing): ${booking.id}`)
+        return
+    }
     const rows = [
         ['Booking', booking.id],
         ['Patient', patientName],
@@ -128,8 +137,8 @@ const bookCollection = asyncHandler(async (req, res) => {
         throw new Error(TOO_MANY)
     }
 
-    const details = parseDetails(req.body)
     const { method, returnService } = req.body
+    const details = parseDetails(req.body, method)
     if (!details || !['pickup', 'post'].includes(method) || typeof returnService !== 'boolean') {
         res.status(400)
         throw new Error('Please fill in all fields correctly')
@@ -142,7 +151,7 @@ const bookCollection = asyncHandler(async (req, res) => {
     }
 
     const bookedToday = await CollectionBooking.countDocuments({ user: req.user._id, createdAt: { $gt: new Date(Date.now() - DAY_MS) } })
-    if (bookedToday >= DAILY_LIMIT) {
+    if (!TESTING && bookedToday >= DAILY_LIMIT) {
         res.status(429)
         throw new Error(TOO_MANY)
     }
@@ -191,7 +200,7 @@ const updateCollection = asyncHandler(async (req, res) => {
     const booking = await findOwnBooking(req, res)
     checkChangeable(booking, res)
 
-    const details = parseDetails(req.body)
+    const details = parseDetails(req.body, booking.method)
     if (!details) {
         res.status(400)
         throw new Error('Please fill in all fields correctly')
@@ -203,11 +212,9 @@ const updateCollection = asyncHandler(async (req, res) => {
         throw new Error('Pickup is only available in Delhi')
     }
 
-    booking.set({ ...details, region, price: priceFor(booking.method, region, booking.returnService) })
-    if (!details.phone)
-        booking.phone = undefined
-    if (!details.address.line2)
-        booking.address.line2 = undefined
+    booking.set({ name: details.name, email: details.email, region, price: priceFor(booking.method, region, booking.returnService) })
+    booking.phone = details.phone
+    booking.address = details.address
     await booking.save()
 
     await notify(`Report collection changed: Rs ${booking.price}`, booking, booking.patient?.name, req.user)
@@ -235,6 +242,8 @@ const cancelCollection = asyncHandler(async (req, res) => {
 
 const requestsByIp = new Map()
 const tooManyRequests = (ip) => {
+    if (TESTING)
+        return false
     const now = Date.now()
     for (const [key, entry] of requestsByIp) {
         if (now - entry.start > HOUR_MS)

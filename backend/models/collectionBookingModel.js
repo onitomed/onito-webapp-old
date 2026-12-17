@@ -14,11 +14,12 @@ const collectionBookingSchema = mongoose.Schema({
     name: { type: String, required: true },
     email: { type: String, required: true },
     phone: String,
+    // a full address for pickup; only the country for post
     address: {
-        line1: { type: String, required: true },
+        line1: String,
         line2: String,
-        city: { type: String, required: true },
-        postcode: { type: String, required: true },
+        city: String,
+        postcode: String,
         country: { type: String, required: true }
     },
     method: {
