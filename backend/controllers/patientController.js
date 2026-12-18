@@ -3,6 +3,7 @@ const mongoose = require('mongoose')
 const jwt = require('jsonwebtoken')
 const Patient = require('../models/patientModel')
 const PatientData = require('../models/patientDataModel')
+const PatientInfo = require('../models/patientInfoModel')
 const User = require('../models/userModel')
 const e = require('express')
 
@@ -128,6 +129,7 @@ const deletePatient = asyncHandler(async (req, res) => {
     }
 
     const patient = await Patient.findByIdAndDelete(req.patient.id)
+    await PatientInfo.deleteMany({ patientId: req.patient._id })
     res.status(200).json(patient)
 })
 

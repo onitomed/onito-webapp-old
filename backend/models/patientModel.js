@@ -17,6 +17,11 @@ const patientSchema = mongoose.Schema({
         type: mongoose.Schema.Types.ObjectId,
         ref: 'User',
     }],
+    dateOfBirth: Date,
+    sex: {
+        type: String,
+        enum: ['female', 'male', 'other'],
+    },
     // users[0] is root user for patient. For dependent, users[0] created patient profile. For independent, users[0] is userId 
 }, {
     timestamps: true,
