@@ -30,20 +30,16 @@ const parseDateOfBirth = (value) => {
 }
 
 const parseItem = (body, res) => {
-    const { category, title, details } = body
+    const { category, name } = body
     if (!CATEGORIES.includes(category)) {
         res.status(400)
         throw new Error('Please choose a category')
     }
-    if (typeof title !== 'string' || !title.trim() || title.trim().length > 120) {
+    if (typeof name !== 'string' || !name.trim() || name.trim().length > 140) {
         res.status(400)
-        throw new Error('Please add a title of up to 120 characters')
+        throw new Error('Please add up to 140 characters')
     }
-    if (details != null && (typeof details !== 'string' || details.length > 2000)) {
-        res.status(400)
-        throw new Error('Details can be up to 2000 characters')
-    }
-    return { category, title: title.trim(), details: (details ?? '').trim() }
+    return { category, name: name.trim() }
 }
 
 const findItem = async (req, res) => {

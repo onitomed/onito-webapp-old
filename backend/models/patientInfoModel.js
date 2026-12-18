@@ -12,16 +12,11 @@ const patientInfoSchema = mongoose.Schema({
         enum: ['allergy', 'reaction', 'medical'],
         required: true,
     },
-    title: {
+    name: {
         type: String,
         required: true,
         trim: true,
-        maxlength: 120,
-    },
-    details: {
-        type: String,
-        trim: true,
-        maxlength: 2000,
+        maxlength: 140,
     },
     addedBy: {
         type: mongoose.Schema.Types.ObjectId,
