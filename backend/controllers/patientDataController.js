@@ -320,6 +320,24 @@ const updatePatientData = asyncHandler(async (req, res) => {
     res.status(200).json(updatedPatientData)
 })
 
+// Removes a patient's merged record PDF from the datastore. A missing file is not an error.
+const deleteRecordFile = async (patientId) => {
+    try {
+        await axios({
+            method: 'post',
+            url: datastoreUrl + '/repository/commits',
+            data: {
+                branch: 'main',
+                commit_message: `Deleted PDF for patient ${patientId}`,
+                actions: [{ action: 'delete', file_path: `${patientId}.pdf`, author_email: 'onitomed@gmail.com', author_name: 'Noorul Ali' }]
+            },
+            headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${datastoreToken}` },
+        })
+    } catch (error) {
+        if (error.response?.status !== 400) throw error
+    }
+}
+
 //  @desc    Delete patient data
 //  @route   DELETE /api/patientdata
 //  @access  Private
@@ -363,5 +381,6 @@ module.exports = {
     getPatientData,
     addPatientData,
     updatePatientData,
-    deletePatientData
+    deletePatientData,
+    deleteRecordFile
 }

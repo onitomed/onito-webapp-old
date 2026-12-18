@@ -4,6 +4,10 @@ const jwt = require('jsonwebtoken')
 const Patient = require('../models/patientModel')
 const PatientData = require('../models/patientDataModel')
 const PatientInfo = require('../models/patientInfoModel')
+const PatientDataIndex = require('../models/patientDataIndexModel')
+const PatientMeds = require('../models/medsModel')
+const CollectionBooking = require('../models/collectionBookingModel')
+const { deleteRecordFile } = require('./patientDataController')
 const User = require('../models/userModel')
 const e = require('express')
 
@@ -133,6 +137,44 @@ const deletePatient = asyncHandler(async (req, res) => {
     res.status(200).json(patient)
 })
 
+//  @desc    Delete a dependent patient and all their data
+//  @route   DELETE /api/patient/:id
+//  @access  Private (the user who added the dependent)
+const deleteDependent = asyncHandler(async (req, res) => {
+    const id = req.params.id
+    const patient = mongoose.isValidObjectId(id) && await Patient.findById(id)
+    if (!patient || !patient.users.some((u) => u.equals(req.user._id))) {
+        res.status(404)
+        throw new Error('Patient not found')
+    }
+    if (!patient.dependent || patient.root || !patient.users[0].equals(req.user._id)) {
+        res.status(403)
+        throw new Error('Only the person who added this dependent can delete them')
+    }
+    if (await CollectionBooking.exists({ patient: patient._id, status: { $in: ['in_transit', 'digitizing'] } })) {
+        res.status(409)
+        throw new Error('This person has a report collection in progress')
+    }
+
+    if (await PatientData.exists({ patient: patient._id })) {
+        try {
+            await deleteRecordFile(patient.id)
+        } catch (error) {
+            res.status(502)
+            throw new Error('Could not delete reports, please try again')
+        }
+    }
+    await Promise.all([
+        PatientData.deleteMany({ patient: patient._id }),
+        PatientDataIndex.deleteMany({ patient: patient._id }),
+        PatientMeds.deleteMany({ patientId: patient._id }),
+        PatientInfo.deleteMany({ patientId: patient._id }),
+        CollectionBooking.deleteMany({ patient: patient._id, status: 'booked' }),
+    ])
+    await Patient.deleteOne({ _id: patient._id })
+    res.status(200).json({ id: patient.id })
+})
+
 //  @desc    Get all patients for user ID
 //  @route   GET /api/patient/user
 //  @access  Private
@@ -147,7 +189,7 @@ const getPatientsForUser = asyncHandler(async (req, res) => {
         const records = await PatientData.find({ patient: { $in: patients.map((patient) => patient._id) } }).select('patient pages')
         const pages = new Map(records.map((record) => [record.patient.toString(), record.pages]))
         patients.forEach(patient => {
-            t = {'name': patient.name, 'id':patient.id, 'dependent':patient.dependent, 'root':patient.root, 'pages': pages.get(patient.id)}
+            t = {'name': patient.name, 'id':patient.id, 'dependent':patient.dependent, 'root':patient.root, 'pages': pages.get(patient.id), 'owner': Boolean(patient.users[0]?.equals(req.user._id))}
             p.push(t)       
         });
         res.status(200).json(p)
@@ -298,6 +340,7 @@ const generateToken = (id,pid) => {
 
 
 module.exports = {
+    deleteDependent,
     getPatient,
     addPatient,
     updatePatient,
