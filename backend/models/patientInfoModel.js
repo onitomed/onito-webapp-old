@@ -16,7 +16,7 @@ const patientInfoSchema = mongoose.Schema({
         type: String,
         required: true,
         trim: true,
-        maxlength: 140,
+        maxlength: 1000,
     },
     addedBy: {
         type: mongoose.Schema.Types.ObjectId,

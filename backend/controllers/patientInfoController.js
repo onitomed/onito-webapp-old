@@ -5,6 +5,7 @@ const PatientInfo = require('../models/patientInfoModel')
 
 const SEXES = ['female', 'male', 'other']
 const CATEGORIES = ['allergy', 'reaction', 'medical']
+const MAX_LENGTH = { allergy: 140, reaction: 140, medical: 1000 }
 
 const requirePatient = (req, res) => {
     if (!req.patient) {
@@ -35,9 +36,10 @@ const parseItem = (body, res) => {
         res.status(400)
         throw new Error('Please choose a category')
     }
-    if (typeof name !== 'string' || !name.trim() || name.trim().length > 140) {
+    const max = MAX_LENGTH[category]
+    if (typeof name !== 'string' || !name.trim() || name.trim().length > max) {
         res.status(400)
-        throw new Error('Please add up to 140 characters')
+        throw new Error(`Please add up to ${max} characters`)
     }
     return { category, name: name.trim() }
 }
