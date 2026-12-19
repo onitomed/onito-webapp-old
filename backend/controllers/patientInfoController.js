@@ -2,6 +2,7 @@ const asyncHandler = require('express-async-handler')
 const mongoose = require('mongoose')
 const Patient = require('../models/patientModel')
 const PatientInfo = require('../models/patientInfoModel')
+const { ageText, queueCoverUpdate } = require('../services/coverService')
 
 const SEXES = ['female', 'male', 'other']
 const CATEGORIES = ['allergy', 'reaction', 'medical']
@@ -85,6 +86,7 @@ const updatePatientBasics = asyncHandler(async (req, res) => {
         update.sex = sex
     }
 
+    const before = { age: ageText(req.patient.dateOfBirth), sex: req.patient.sex ?? null }
     const changes = {}
     for (const [key, value] of Object.entries(update)) {
         const op = value === null ? '$unset' : '$set'
@@ -93,6 +95,9 @@ const updatePatientBasics = asyncHandler(async (req, res) => {
     const patient = Object.keys(changes).length
         ? await Patient.findByIdAndUpdate(req.patient._id, changes, { new: true, runValidators: true })
         : req.patient
+    if (ageText(patient.dateOfBirth) != before.age || (patient.sex ?? null) != before.sex) {
+        queueCoverUpdate(patient)
+    }
     res.status(200).json(await infoFor(patient))
 })
 
