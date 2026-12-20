@@ -14,8 +14,8 @@ const getAccessToken = async () => {
     return response.data.access_token
 }
 
-const sendEmail = async ({ to, subject, text, html }) => {
-    if (/[\r\n]/.test(to) || /[\r\n]/.test(subject)) {
+const sendEmail = async ({ to, subject, text, html, replyTo }) => {
+    if (/[\r\n]/.test(to) || /[\r\n]/.test(subject) || /[\r\n]/.test(replyTo ?? '')) {
         throw new Error('Invalid email header')
     }
     const accessToken = await getAccessToken()
@@ -23,6 +23,7 @@ const sendEmail = async ({ to, subject, text, html }) => {
     const message = [
         `From: ONITO <${process.env.GMAIL_USER}>`,
         `To: ${to}`,
+        ...(replyTo ? [`Reply-To: ${replyTo}`] : []),
         `Subject: ${subject}`,
         'MIME-Version: 1.0',
         `Content-Type: multipart/alternative; boundary="${boundary}"`,

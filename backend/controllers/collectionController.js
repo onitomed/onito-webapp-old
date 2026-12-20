@@ -13,7 +13,7 @@ const DAY_MS = 24 * 60 * 60 * 1000
 const HOUR_MS = 60 * 60 * 1000
 const TOO_MANY = 'Too many requests. Please try again later.'
 // While collections are being tested on production: no emails to ONITO and no booking limits.
-const TESTING = false
+const TESTING = true
 
 const text = (value, max) => typeof value === 'string' && value.trim().length > 0 && value.trim().length <= max
 const optionalText = (value, max) => value === undefined || value === null || value === '' || text(value, max)

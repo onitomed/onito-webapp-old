@@ -31,6 +31,7 @@ app.use('/api/patient', require('./routes/patientRoutes'))
 app.use('/api/patientinfo', require('./routes/patientInfoRoutes'))
 app.use('/api/meds', require('./routes/medsRoutes'))
 app.use('/api/collection', require('./routes/collectionRoutes'))
+app.use('/api/medicine-requests', require('./routes/medicineRequestRoutes'))
 app.use('/view', require('./routes/viewPatientDataRoutes'))
 app.use('/docs', swaggerUi.serve);
 app.get('/docs', swaggerUi.setup(swaggerDocument));
