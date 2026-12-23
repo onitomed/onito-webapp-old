@@ -7,7 +7,9 @@ const docSchema = mongoose.Schema({
     fileName: String,
     startIndex: Number,
     endIndex: Number,
-    classifiers: [String]
+    classifiers: [String],
+    date: Date,
+    lab: String
 })
 const patientDataIndexSchema = mongoose.Schema({
     patient: {
@@ -18,6 +20,11 @@ const patientDataIndexSchema = mongoose.Schema({
     },
     // page number of the PATIENT RECORD start page in the merged PDF
     cover: Number,
+    // summary pages, right after the cover; new reports are added below them
+    summary: {
+        startIndex: Number,
+        endIndex: Number
+    },
     index: [docSchema]
 }, {
     timestamps: true

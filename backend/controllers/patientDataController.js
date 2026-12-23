@@ -50,19 +50,43 @@ async function countPages(pdfPath) {
     }
 }
 
-// Order for adding a new file to a record: right after the cover page when the
-// record has one, so the cover stays where it is. Without a cover, the new file goes first.
-async function pagesWithNewFile(newPath, oldPath, cover) {
-    if (!Number.isInteger(cover))
-        return [newPath, oldPath]
-    const { stdout } = await execFileAsync('qpdf', ['--show-npages', oldPath])
-    const pageCount = parseInt(stdout)
-    if (cover < 0 || cover >= pageCount)
-        return [newPath, oldPath]
-    const pages = [oldPath, `1-${cover + 1}`, newPath]
-    if (cover + 1 < pageCount)
-        pages.push(oldPath, `${cover + 2}-z`)
+// New reports go right after the cover page and any summary pages that follow it.
+// Without a cover or summary, the new file goes first.
+function insertionPoint(index, pageCount) {
+    let start = Number.isInteger(index?.cover) ? index.cover + 1 : 0
+    if (index?.summary?.startIndex === start && index.summary.endIndex > start)
+        start = index.summary.endIndex
+    return start > pageCount ? 0 : start
+}
+
+function pagesWithNewFile(newPath, oldPath, start, pageCount) {
+    const pages = [newPath]
+    if (start > 0)
+        pages.unshift(oldPath, `1-${start}`)
+    if (start < pageCount)
+        pages.push(oldPath, `${start + 1}-z`)
     return pages
+}
+
+// Moves every page range below the new report down, then adds the new report to the index.
+// The report is already stored by now, so an index error is logged and does not fail the upload.
+async function indexNewReport(patient, start, count, fileName) {
+    try {
+        const patientDataIndex = await PatientDataIndex.findOne({ patient: patient._id }) ?? new PatientDataIndex({ patient: patient._id })
+        const { summary } = patientDataIndex
+        if (patientDataIndex.cover >= start)
+            patientDataIndex.cover += count
+        for (const range of [summary, ...patientDataIndex.index]) {
+            if (range?.startIndex >= start) {
+                range.startIndex += count
+                range.endIndex += count
+            }
+        }
+        patientDataIndex.index.unshift({ fileName, startIndex: start, endIndex: start + count, classifiers: [] })
+        await patientDataIndex.save()
+    } catch (err) {
+        console.error(`Index update failed for patient ${patient.id}:`, err.message)
+    }
 }
 
 
@@ -244,6 +268,8 @@ const addPatientData = asyncHandler(async (req, res) => {
             pages,
         })
         await markCover(req.patient)
+        if (fileUploaded)
+            await indexNewReport(req.patient, 1, pages - 2, req.files.dataFile.name)
         res.status(200).json(patientData)
         const directory = path.resolve(__dirname,'../temp')
         for (const file of fs.readdirSync(directory)) {
@@ -267,8 +293,11 @@ const addPatientData = asyncHandler(async (req, res) => {
             if (fileUploaded) {
                 const newPath = path.resolve(__dirname,`../temp/${req.patient.id}_new.pdf`)
                 const mergedPath = path.resolve(__dirname,`../temp/${req.patient.id}_merged.pdf`)
-                const patientDataIndex = await PatientDataIndex.findOne({ patient: req.patient.id })
-                await mergePdfsWithQpdf(await pagesWithNewFile(newPath, oldPath, patientDataIndex?.cover), mergedPath)
+                const oldPages = await countPages(oldPath)
+                if (!oldPages)
+                    throw new Error('Could not read the existing record')
+                const start = insertionPoint(await PatientDataIndex.findOne({ patient: req.patient.id }), oldPages)
+                await mergePdfsWithQpdf(pagesWithNewFile(newPath, oldPath, start, oldPages), mergedPath)
                 pages = await countPages(mergedPath)
                 const fileBase64 = fs.readFileSync(mergedPath).toString('base64')
                 fs.unlinkSync(mergedPath)
@@ -294,6 +323,7 @@ const addPatientData = asyncHandler(async (req, res) => {
                             throw new Error(err.toString())
                         }
                 })
+                await indexNewReport(req.patient, start, pages - oldPages, req.files.dataFile.name)
             }
             
         } catch (err) {
