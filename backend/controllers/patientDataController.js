@@ -11,6 +11,7 @@ const datastoreUrl = process.env.DATASTORE_URL
 
 const PatientData = require('../models/patientDataModel')
 const PatientDataIndex = require('../models/patientDataIndexModel')
+const { generateCover } = require('../services/coverService')
 
 function toRawFileUrl(link) {
     const [base, query] = link.split('?')
@@ -65,6 +66,20 @@ async function pagesWithNewFile(newPath, oldPath, cover) {
 }
 
 
+// A new record is the patient's cover page, any first upload, then the ONITO end page.
+async function createRecord(patient, outputPath, newPath) {
+    const coverPath = path.resolve(__dirname,`../temp/${patient.id}_cover.pdf`)
+    fs.mkdirSync(path.dirname(coverPath), { recursive: true })
+    fs.writeFileSync(coverPath, await generateCover(patient))
+    const pages = [coverPath, newPath, path.resolve(__dirname,'../public/startpage.pdf')].filter(Boolean)
+    await mergePdfsWithQpdf(pages, outputPath)
+    fs.unlinkSync(coverPath)
+}
+
+// Marking the cover keeps later reports after it and lets it be updated.
+const markCover = (patient) => PatientDataIndex.updateOne({ patient: patient._id }, { $set: { cover: 0 } }, { upsert: true })
+
+
 //  @desc    Get patient data
 //  @route   GET /api/patientdata
 //  @access  Private
@@ -78,7 +93,11 @@ const getPatientData = asyncHandler(async (req, res) => {
         id=req.user.id
     const patientDataCollection = await PatientData.find({patient: id})
     if (patientDataCollection.length==0) {
-        const fileBase64 = Buffer.from(fs.readFileSync(path.resolve(__dirname,'../public/startpage.pdf'))).toString('base64')
+        const recordPath = path.resolve(__dirname,`../temp/${id}_record.pdf`)
+        await createRecord(req.patient, recordPath)
+        const pages = await countPages(recordPath)
+        const fileBase64 = fs.readFileSync(recordPath).toString('base64')
+        fs.unlinkSync(recordPath)
         const data = {
             "branch": "main",
             "commit_message": `Created PDF for new patient ${id}`,
@@ -105,8 +124,9 @@ const getPatientData = asyncHandler(async (req, res) => {
         const patientData = await PatientData.create({
             patient: req.patient,
             link: dlink,
-            pages: await countPages(path.resolve(__dirname,'../public/startpage.pdf')),
+            pages,
         })
+        await markCover(req.patient)
         res.status(201).json(patientData)
     }
     else {
@@ -189,21 +209,12 @@ const addPatientData = asyncHandler(async (req, res) => {
     }
     const patientDataCollection = await PatientData.find({patient: req.patient.id})
     if (patientDataCollection.length == 0) {
-        let fileBase64
-        let pages
-        if (fileUploaded) {
-            const pdf1 = path.resolve(__dirname,'../public/startpage.pdf')
-            const pdf2 = path.resolve(__dirname,`../temp/${req.patient.id}_new.pdf`)
-            const mergedPath = path.resolve(__dirname,`../temp/${req.patient.id}_merged.pdf`)
-            await mergePdfsWithQpdf([pdf2, pdf1], mergedPath)
-            pages = await countPages(mergedPath)
-            fileBase64 = fs.readFileSync(mergedPath).toString('base64')
-            fs.unlinkSync(mergedPath)
-        }
-        else {
-            fileBase64 = Buffer.from(fs.readFileSync(path.resolve(__dirname,'../public/startpage.pdf'))).toString('base64')
-            pages = await countPages(path.resolve(__dirname,'../public/startpage.pdf'))
-        }
+        const newPath = fileUploaded ? path.resolve(__dirname,`../temp/${req.patient.id}_new.pdf`) : undefined
+        const recordPath = path.resolve(__dirname,`../temp/${req.patient.id}_merged.pdf`)
+        await createRecord(req.patient, recordPath, newPath)
+        const pages = await countPages(recordPath)
+        const fileBase64 = fs.readFileSync(recordPath).toString('base64')
+        fs.unlinkSync(recordPath)
         const data = {
             "branch": "main",
             "commit_message": `Added PDF for patient ${req.patient.id}`,
@@ -232,6 +243,7 @@ const addPatientData = asyncHandler(async (req, res) => {
             link: dlink,
             pages,
         })
+        await markCover(req.patient)
         res.status(200).json(patientData)
         const directory = path.resolve(__dirname,'../temp')
         for (const file of fs.readdirSync(directory)) {
