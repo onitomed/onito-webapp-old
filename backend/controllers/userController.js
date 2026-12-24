@@ -19,13 +19,16 @@ const RESET_SENT_MESSAGE = 'If an account exists for that email, we have sent a 
 //  @route   POST /api/users
 //  @access  Public
 const registerUser = asyncHandler(async (req, res) => {
-    const { name, email, password, role } = req.body
+    const { name, email, password, role, signupToken } = req.body
 
     // Form validation
     if(!name || !email || !password) {
         res.status(400)
         throw new Error("Please add all fields")
     }
+    if (signupToken)
+        return registerDependent(req, res)
+
     // Check if user exists
     const userExists = await User.findOne({email})
     if (userExists) {
@@ -80,6 +83,67 @@ const registerUser = asyncHandler(async (req, res) => {
     }
 
 })
+
+const findSignupProfile = (token) => typeof token === 'string' && token
+    ? { signupHash: hashToken(token), signupExpires: { $gt: new Date() }, dependent: true, root: false }
+    : null
+
+//  @desc    Get whose profile a sign-up link is for
+//  @route   POST /api/users/signup-link
+//  @access  Public
+const getSignupProfile = asyncHandler(async (req, res) => {
+    const filter = findSignupProfile(req.body.signupToken)
+    const patient = filter && await Patient.findOne(filter)
+    if (!patient) {
+        res.status(400)
+        throw new Error('This sign-up link is invalid or has expired')
+    }
+    res.status(200).json({ name: patient.name })
+})
+
+// Turns a dependent's profile into their own account. Everyone who had access keeps it.
+const registerDependent = async (req, res) => {
+    const { name, email, password, signupToken } = req.body
+    if (![name, email, password].every((field) => typeof field === 'string' && field.trim())) {
+        res.status(400)
+        throw new Error('Please add all fields')
+    }
+    if (password.length < 6) {
+        res.status(400)
+        throw new Error('Password must be at least 6 characters')
+    }
+    const filter = findSignupProfile(signupToken)
+    if (!filter || !await Patient.exists(filter)) {
+        res.status(400)
+        throw new Error('This sign-up link is invalid or has expired')
+    }
+    if (await User.findOne({ email: email.trim() }).collation({ locale: 'en', strength: 2 })) {
+        res.status(400)
+        throw new Error('This email already has an account. Use a different email')
+    }
+
+    const user = await User.create({ name: name.trim(), email: email.trim(), password: await bcrypt.hash(password, 10) })
+    // Matching on the hash and clearing it in one update makes the link single-use.
+    // Login looks for the user first in the list, so they go before everyone else.
+    const patient = await Patient.findOneAndUpdate(filter, {
+        $push: { users: { $each: [user._id], $position: 0 } },
+        $set: { dependent: false, root: true },
+        $unset: { signupHash: '', signupExpires: '' }
+    }, { new: true }).catch(() => null)
+    if (!patient) {
+        await User.deleteOne({ _id: user._id })
+        res.status(400)
+        throw new Error('This sign-up link is invalid or has expired')
+    }
+    res.status(201).json({
+        _id: user.id,
+        name: user.name,
+        email: user.email,
+        token: generateToken(user._id, patient._id),
+        roles: user.roles,
+        patientId: patient._id
+    })
+}
 
 //  @desc    Authenticate a user
 //  @route   POST /api/users/login
@@ -256,6 +320,7 @@ const generateTokenUserOnly = (id) => {
 
 module.exports = {
     registerUser,
+    getSignupProfile,
     loginUser,
     getMe,
     forgotPassword,

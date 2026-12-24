@@ -32,6 +32,7 @@ async function downloadToFile(url, destPath, token) {
         writer.on('error', reject)
         response.data.on('error', reject)
     })
+    return response.headers['x-gitlab-last-commit-id']
 }
 
 
@@ -289,7 +290,7 @@ const addPatientData = asyncHandler(async (req, res) => {
             // why this matters for memory, especially here where the
             // "old" file is the patient's whole accumulated record and
             // only grows over time.
-            await downloadToFile(toRawFileUrl(patientDataCollection[0].link), oldPath, datastoreToken)
+            const lastCommit = await downloadToFile(toRawFileUrl(patientDataCollection[0].link), oldPath, datastoreToken)
             if (fileUploaded) {
                 const newPath = path.resolve(__dirname,`../temp/${req.patient.id}_new.pdf`)
                 const mergedPath = path.resolve(__dirname,`../temp/${req.patient.id}_merged.pdf`)
@@ -307,6 +308,8 @@ const addPatientData = asyncHandler(async (req, res) => {
                     "actions": [{
                         "action": "update",
                         "file_path": `${req.patient.id}.pdf`,
+                        // GitLab refuses the update if the record changed since it was downloaded.
+                        "last_commit_id": lastCommit,
                         "content": fileBase64,
                         "encoding": "base64",
                         "author_email": "onitomed@gmail.com",
