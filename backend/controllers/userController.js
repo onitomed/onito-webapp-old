@@ -11,6 +11,10 @@ const RESET_EXPIRY_MS = 60 * 60 * 1000
 const RESET_RESEND_MS = 60 * 1000
 const RESET_DAILY_LIMIT = 5
 const RESET_IP_LIMIT = 10
+const LOGIN_LIMIT = 10
+const LOGIN_WINDOW_MS = 15 * 60 * 1000
+const LOGIN_ACCOUNT_LIMIT = 30
+const MIN_PASSWORD = 6
 const DAY_MS = 24 * 60 * 60 * 1000
 const HOUR_MS = 60 * 60 * 1000
 const RESET_SENT_MESSAGE = 'If an account exists for that email, we have sent a reset link.'
@@ -22,9 +26,13 @@ const registerUser = asyncHandler(async (req, res) => {
     const { name, email, password, role, signupToken } = req.body
 
     // Form validation
-    if(!name || !email || !password) {
+    if(!name || !email || !password || typeof email !== 'string' || typeof password !== 'string') {
         res.status(400)
         throw new Error("Please add all fields")
+    }
+    if (password.length < MIN_PASSWORD) {
+        res.status(400)
+        throw new Error('Password must be at least 6 characters')
     }
     if (signupToken)
         return registerDependent(req, res)
@@ -108,10 +116,6 @@ const registerDependent = async (req, res) => {
         res.status(400)
         throw new Error('Please add all fields')
     }
-    if (password.length < 6) {
-        res.status(400)
-        throw new Error('Password must be at least 6 characters')
-    }
     const filter = findSignupProfile(signupToken)
     if (!filter || !await Patient.exists(filter)) {
         res.status(400)
@@ -152,9 +156,13 @@ const loginUser = asyncHandler(async (req, res) => {
     
     // Form validation
     const { email, password } = req.body
-    if(!email || !password) {
+    if(!email || !password || typeof email !== 'string' || typeof password !== 'string') {
         res.status(400)
         throw new Error("Please add all fields")
+    }
+    if (tooManyLogins(email, req.ip)) {
+        res.status(429)
+        throw new Error('Too many login attempts. Try again later or reset your password')
     }
 
     // Check for user email
@@ -162,6 +170,7 @@ const loginUser = asyncHandler(async (req, res) => {
     
     // Password check
     if(user && (await bcrypt.compare(password, user.password))) {
+        forgetLogin(email, req.ip)
         const patient = await Patient.findOne({users:user.id, root: true, "users.0":user.id})
         if (patient) {
             res.status(200).json({
@@ -266,7 +275,7 @@ const resetPassword = asyncHandler(async (req, res) => {
         res.status(400)
         throw new Error('Please add all fields')
     }
-    if (password.length < 6) {
+    if (password.length < MIN_PASSWORD) {
         res.status(400)
         throw new Error('Password must be at least 6 characters')
     }
@@ -286,9 +295,44 @@ const resetPassword = asyncHandler(async (req, res) => {
         res.status(400)
         throw new Error('This reset link is invalid or has expired')
     }
+    loginsByAccount.delete(accountKey(user.email))
 
     res.status(200).json({ message: 'Password updated' })
 })
+
+// Login attempts per account, kept in memory: resets when the server restarts.
+// One visitor is stopped early, so guessing does not lock the owner out until the account limit.
+const loginsByAccount = new Map()
+const accountKey = (email) => email.trim().toLowerCase()
+
+const tooManyLogins = (email, ip) => {
+    const now = Date.now()
+    // Accounts are in order of their first attempt, so the oldest come first.
+    for (const [key, entry] of loginsByAccount) {
+        if (now - entry.start <= HOUR_MS) break
+        loginsByAccount.delete(key)
+    }
+    const key = accountKey(email)
+    const account = loginsByAccount.get(key) ?? { start: now, count: 0, visitors: new Map() }
+    let visitor = account.visitors.get(ip)
+    if (!visitor || now - visitor.start > LOGIN_WINDOW_MS)
+        visitor = { start: now, count: 0 }
+    if (visitor.count >= LOGIN_LIMIT || account.count >= LOGIN_ACCOUNT_LIMIT)
+        return true
+    // Counted before the password is checked, so requests sent together can't slip through.
+    visitor.count++
+    account.count++
+    account.visitors.set(ip, visitor)
+    loginsByAccount.set(key, account)
+    return false
+}
+
+const forgetLogin = (email, ip) => {
+    const account = loginsByAccount.get(accountKey(email))
+    if (!account) return
+    account.count--
+    account.visitors.delete(ip)
+}
 
 // Requests per IP in the last hour, kept in memory: resets when the server restarts.
 const resetRequestsByIp = new Map()
